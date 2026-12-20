@@ -1,17 +1,18 @@
 import re
 import streamlit as st
-import torch
+from huggingface_hub import hf_hub_download
+from llama_cpp import Llama
 from pypdf import PdfReader
-from transformers import AutoModelForCausalLM, AutoTokenizer
 
 st.set_page_config(
-    page_title="Qwen2.5-0.5B AI Studio",
+    page_title="Qwen2.5-0.5B AI Studio (GGUF)",
     page_icon="⚡",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-MODEL_NAME = "Qwen/Qwen2.5-0.5B-Instruct"
+REPO_ID = "Qwen/Qwen2.5-0.5B-Instruct-GGUF"
+FILENAME = "qwen2.5-0.5b-instruct-q4_k_m.gguf"
 
 MODES = {
     "AI Chatbot": "You are a helpful, friendly, and smart AI assistant. Answer clearly and concisely.",
@@ -67,21 +68,20 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+
 @st.cache_resource(show_spinner=False)
 def load_model():
-    use_cuda = torch.cuda.is_available()
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
-    model = AutoModelForCausalLM.from_pretrained(
-        MODEL_NAME,
-        torch_dtype=torch.float16 if use_cuda else torch.float32,
-        low_cpu_mem_usage=True,
+    model_path = hf_hub_download(repo_id=REPO_ID, filename=FILENAME)
+    return Llama(
+        model_path=model_path,
+        n_ctx=2048,
+        n_threads=2,
+        n_batch=128,
+        verbose=False,
     )
-    device = "cuda" if use_cuda else "cpu"
-    model = model.to(device)
-    model.eval()
-    return tokenizer, model, device
 
-def generate_reply(tokenizer, model, user_input, mode, history, max_tokens=256, temperature=0.4):
+
+def generate_reply(llm, user_input, mode, history, max_tokens=256, temperature=0.4):
     messages = [{"role": "system", "content": MODES.get(mode, MODES["AI Chatbot"])}]
     if mode in ["AI Chatbot", "Interview Bot", "Study Assistant", "Customer Support"]:
         for m in history[-4:]:
@@ -89,26 +89,20 @@ def generate_reply(tokenizer, model, user_input, mode, history, max_tokens=256, 
                 messages.append({"role": m["role"], "content": m["content"]})
     messages.append({"role": "user", "content": user_input.strip()})
 
-    text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-    inputs = tokenizer([text], return_tensors="pt").to(model.device)
+    response = llm.create_chat_completion(
+        messages=messages,
+        max_tokens=int(max_tokens),
+        temperature=float(temperature),
+        top_p=0.85,
+        repeat_penalty=1.15,
+    )
+    return response["choices"][0]["message"]["content"].strip()
 
-    with torch.inference_mode():
-        out = model.generate(
-            **inputs,
-            max_new_tokens=int(max_tokens),
-            temperature=float(temperature),
-            do_sample=True,
-            top_p=0.85,
-            repetition_penalty=1.15,
-            no_repeat_ngram_size=3,
-            pad_token_id=tokenizer.eos_token_id,
-        )
-    gen_ids = out[0][inputs["input_ids"].shape[1]:]
-    return tokenizer.decode(gen_ids, skip_special_tokens=True).strip()
 
 def extract_pdf_text(uploaded_file):
     reader = PdfReader(uploaded_file)
     return "\n".join(page.extract_text() or "" for page in reader.pages)
+
 
 def top_chunks(text, query, chunk_size=800, k=3):
     chunks = [text[i:i + chunk_size] for i in range(0, len(text), 650)]
@@ -121,11 +115,12 @@ def top_chunks(text, query, chunk_size=800, k=3):
         reverse=True,
     )[:k]
 
+
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
-with st.spinner("Loading Qwen2.5-0.5B-Instruct (first run takes ~30-60s)..."):
-    tokenizer, model, device = load_model()
+with st.spinner("Loading Qwen2.5-0.5B GGUF (Q4_K_M, ~400 MB)..."):
+    llm = load_model()
 
 with st.sidebar:
     st.markdown("### ⚡ Workspace Controls")
@@ -135,11 +130,11 @@ with st.sidebar:
     if st.button("Clear Chat 🗑️", use_container_width=True):
         st.session_state.messages = []
         st.rerun()
-    st.caption(f"Model: `{MODEL_NAME}` · Device: `{device.upper()}`")
+    st.caption(f"Model: `{FILENAME}` · Engine: `llama.cpp CPU`")
 
 st.markdown(
-    '<div class="saas-hero"><div class="saas-title">Qwen2.5-0.5B AI Studio</div>'
-    "<div>100% Local · No API Key · 13 Modes + Lightweight PDF Chat</div></div>",
+    '<div class="saas-hero"><div class="saas-title">Qwen2.5-0.5B AI Studio (GGUF)</div>'
+    "<div>4-bit Quantized · Low RAM · No API Key · 13 Modes + PDF Chat</div></div>",
     unsafe_allow_html=True,
 )
 
@@ -147,7 +142,7 @@ k1, k2, k3, k4 = st.columns(4)
 with k1:
     st.markdown(f'<div class="glass-kpi"><div class="kpi-label">Active Mode</div><div class="kpi-val">{mode}</div></div>', unsafe_allow_html=True)
 with k2:
-    st.markdown(f'<div class="glass-kpi"><div class="kpi-label">Compute</div><div class="kpi-val">{device.upper()}</div></div>', unsafe_allow_html=True)
+    st.markdown('<div class="glass-kpi"><div class="kpi-label">Quantization</div><div class="kpi-val">Q4_K_M</div></div>', unsafe_allow_html=True)
 with k3:
     st.markdown(f'<div class="glass-kpi"><div class="kpi-label">Max Tokens</div><div class="kpi-val">{max_tokens}</div></div>', unsafe_allow_html=True)
 with k4:
@@ -169,7 +164,7 @@ with tab1:
         with st.chat_message("assistant"):
             with st.spinner("Generating..."):
                 reply = generate_reply(
-                    tokenizer, model, prompt, mode,
+                    llm, prompt, mode,
                     st.session_state.messages[:-1],
                     max_tokens=max_tokens, temperature=temperature,
                 )
@@ -197,5 +192,5 @@ with tab2:
                     ctx = "\n---\n".join(top_chunks(full_text, question))
                     q = f"Answer strictly from context:\n{ctx}\n\nQuestion: {question}"
                 with st.spinner("Analyzing..."):
-                    ans = generate_reply(tokenizer, model, q, "Knowledge Assistant", [], max_tokens=max_tokens, temperature=0.3)
+                    ans = generate_reply(llm, q, "Knowledge Assistant", [], max_tokens=max_tokens, temperature=0.3)
                 st.markdown(ans)
