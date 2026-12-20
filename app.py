@@ -1,3 +1,4 @@
+%%writefile /content/app.py
 import re
 import streamlit as st
 from huggingface_hub import hf_hub_download
@@ -74,9 +75,9 @@ def load_model():
     model_path = hf_hub_download(repo_id=REPO_ID, filename=FILENAME)
     return Llama(
         model_path=model_path,
-        n_ctx=2048,
+        n_ctx=1024,
         n_threads=2,
-        n_batch=128,
+        n_batch=64,
         verbose=False,
     )
 
@@ -104,8 +105,8 @@ def extract_pdf_text(uploaded_file):
     return "\n".join(page.extract_text() or "" for page in reader.pages)
 
 
-def top_chunks(text, query, chunk_size=800, k=3):
-    chunks = [text[i:i + chunk_size] for i in range(0, len(text), 650)]
+def top_chunks(text, query, chunk_size=700, k=2):
+    chunks = [text[i:i + chunk_size] for i in range(0, len(text), 550)]
     q_words = set(re.findall(r"\w+", query.lower()))
     if not q_words:
         return chunks[:k]
@@ -164,9 +165,12 @@ with tab1:
         with st.chat_message("assistant"):
             with st.spinner("Generating..."):
                 reply = generate_reply(
-                    llm, prompt, mode,
+                    llm,
+                    prompt,
+                    mode,
                     st.session_state.messages[:-1],
-                    max_tokens=max_tokens, temperature=temperature,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
                 )
             st.markdown(reply)
         st.session_state.messages.append({"role": "assistant", "content": reply})
@@ -184,7 +188,7 @@ with tab2:
                 st.error("PDF se text extract nahi ho paya.")
             else:
                 if task_type == "Resume Analyzer":
-                    q = f"Analyze this resume (Skills, Strengths, Areas of Improvement, Suitable Job Roles):\n\n{full_text[:2000]}"
+                    q = f"Analyze this resume (Skills, Strengths, Areas of Improvement, Suitable Job Roles):\n\n{full_text[:1800]}"
                 else:
                     if not question.strip():
                         st.warning("PDF Chat ke liye question likho.")
