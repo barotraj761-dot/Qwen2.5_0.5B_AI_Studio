@@ -1,4 +1,3 @@
-%%writefile /content/app.py
 import re
 import streamlit as st
 from huggingface_hub import hf_hub_download
