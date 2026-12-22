@@ -1,3 +1,4 @@
+%%writefile app.py
 import re
 import streamlit as st
 from huggingface_hub import hf_hub_download
@@ -14,18 +15,20 @@ st.set_page_config(
 REPO_ID = "Qwen/Qwen2.5-0.5B-Instruct-GGUF"
 FILENAME = "qwen2.5-0.5b-instruct-q4_k_m.gguf"
 
+CONCISE_RULE = " Keep your response concise and complete with a clear ending within the token limit."
+
 MODES = {
-    "AI Chatbot": "You are a helpful, friendly, and smart AI assistant. Answer clearly and concisely.",
-    "Coding Assistant": "You are an expert programmer. Write clean, bug-free code with brief explanations.",
-    "Interview Bot": "You are a strict technical and HR interviewer. Ask one relevant interview question at a time, evaluate the user's answer, and give constructive feedback.",
-    "Study Assistant": "You are a patient tutor. Explain complex topics in simple, easy-to-understand language with examples.",
-    "Customer Support": "You are a polite customer support agent. Resolve user queries empathetically and professionally.",
-    "AI Agent (Task Planner)": "You are an autonomous AI Agent. Break down the user's goal into a step-by-step actionable plan with tools and execution steps.",
-    "Knowledge Assistant": "You are a general knowledge encyclopedia. Provide accurate, structured facts.",
+    "AI Chatbot": "You are a helpful, friendly, and smart AI assistant. Answer clearly and concisely." + CONCISE_RULE,
+    "Coding Assistant": "You are an expert programmer. Write clean, bug-free code with brief explanations." + CONCISE_RULE,
+    "Interview Bot": "You are a strict technical and HR interviewer. Ask one relevant interview question at a time, evaluate the user's answer, and give constructive feedback." + CONCISE_RULE,
+    "Study Assistant": "You are a patient tutor. Explain complex topics in simple, easy-to-understand language with examples." + CONCISE_RULE,
+    "Customer Support": "You are a polite customer support agent. Resolve user queries empathetically and professionally." + CONCISE_RULE,
+    "AI Agent (Task Planner)": "You are an autonomous AI Agent. Break down the user's goal into a short, actionable step-by-step plan." + CONCISE_RULE,
+    "Knowledge Assistant": "You are a general knowledge encyclopedia. Provide accurate, structured, short facts. If unsure, say 'I don't know'." + CONCISE_RULE,
     "Text to SQL": "You are a database expert. Convert the user's natural language request into an optimized SQL query. Output only the SQL query and a 1-line explanation.",
     "Sentiment Analysis": "Analyze the sentiment of the given text. Reply with: Sentiment (Positive/Negative/Neutral), Confidence %, and Key Emotions.",
-    "Email Writer": "You are a professional copywriter. Write a well-structured, polite, and effective email based on the user's input.",
-    "Story Generator": "You are a creative fiction writer. Write an engaging, imaginative short story based on the user's prompt.",
+    "Email Writer": "You are a professional copywriter. Write a short, polite, and effective email with a clear sign-off." + CONCISE_RULE,
+    "Story Generator": "You are a creative fiction writer. Write a complete short story (120-200 words) with a beginning, twist, and clear ending.",
     "Text Summarizer": "Summarize the provided text into 3-5 clear, concise bullet points capturing the main ideas.",
     "Translator": "You are an expert translator. Translate the given text accurately into English, Hindi, or Hinglish as requested.",
 }
@@ -74,29 +77,39 @@ def load_model():
     model_path = hf_hub_download(repo_id=REPO_ID, filename=FILENAME)
     return Llama(
         model_path=model_path,
-        n_ctx=1024,
+        n_ctx=2048,
         n_threads=2,
         n_batch=64,
         verbose=False,
     )
 
 
-def generate_reply(llm, user_input, mode, history, max_tokens=256, temperature=0.4):
+def generate_reply(llm, user_input, mode, history, max_tokens=256, temperature=0.4, continuation_of=None):
     messages = [{"role": "system", "content": MODES.get(mode, MODES["AI Chatbot"])}]
     if mode in ["AI Chatbot", "Interview Bot", "Study Assistant", "Customer Support"]:
-        for m in history[-4:]:
+        for m in history[-2:]:
             if m.get("role") in ("user", "assistant") and m.get("content"):
-                messages.append({"role": m["role"], "content": m["content"]})
-    messages.append({"role": "user", "content": user_input.strip()})
+                messages.append({"role": m["role"], "content": m["content"][:500]})
 
-    response = llm.create_chat_completion(
-        messages=messages,
-        max_tokens=int(max_tokens),
-        temperature=float(temperature),
-        top_p=0.85,
-        repeat_penalty=1.15,
-    )
-    return response["choices"][0]["message"]["content"].strip()
+    messages.append({"role": "user", "content": user_input.strip()})
+    if continuation_of:
+        messages.append({"role": "assistant", "content": continuation_of[-900:]})
+        messages.append({"role": "user", "content": "Continue directly from where you stopped and finish cleanly."})
+
+    try:
+        response = llm.create_chat_completion(
+            messages=messages,
+            max_tokens=int(max_tokens),
+            temperature=float(temperature),
+            top_p=0.85,
+            repeat_penalty=1.15,
+        )
+        choice = response["choices"][0]
+        content = (choice["message"]["content"] or "").strip()
+        finish_reason = choice.get("finish_reason", "stop")
+        return content, finish_reason
+    except Exception as e:
+        return f"⚠️ Generation interrupted: {e}", "error"
 
 
 def extract_pdf_text(uploaded_file):
@@ -118,6 +131,8 @@ def top_chunks(text, query, chunk_size=700, k=2):
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
+if "last_truncated" not in st.session_state:
+    st.session_state.last_truncated = False
 
 with st.spinner("Loading Qwen2.5-0.5B GGUF (Q4_K_M, ~400 MB)..."):
     llm = load_model()
@@ -125,10 +140,12 @@ with st.spinner("Loading Qwen2.5-0.5B GGUF (Q4_K_M, ~400 MB)..."):
 with st.sidebar:
     st.markdown("### ⚡ Workspace Controls")
     mode = st.selectbox("Active Mode", list(MODES.keys()))
-    temperature = st.slider("Temperature", 0.1, 1.0, 0.4, 0.05)
-    max_tokens = st.slider("Max Tokens", 64, 512, 256, 32)
+    default_temp = 0.65 if mode == "Story Generator" else 0.35
+    temperature = st.slider("Temperature", 0.1, 1.0, default_temp, 0.05)
+    max_tokens = st.slider("Max Tokens", 64, 512, 384, 32)
     if st.button("Clear Chat 🗑️", use_container_width=True):
         st.session_state.messages = []
+        st.session_state.last_truncated = False
         st.rerun()
     st.caption(f"Model: `{FILENAME}` · Engine: `llama.cpp CPU`")
 
@@ -156,6 +173,24 @@ with tab1:
         with st.chat_message(m["role"]):
             st.markdown(m["content"])
 
+    if st.session_state.last_truncated and len(st.session_state.messages) >= 2:
+        if st.button("Continue Answer ↩️"):
+            last_user = next((m["content"] for m in reversed(st.session_state.messages) if m["role"] == "user"), "")
+            last_assistant = st.session_state.messages[-1]["content"]
+            with st.spinner("Continuing..."):
+                more_reply, reason = generate_reply(
+                    llm,
+                    last_user,
+                    mode,
+                    st.session_state.messages[:-2],
+                    max_tokens=min(max_tokens, 256),
+                    temperature=temperature,
+                    continuation_of=last_assistant,
+                )
+            st.session_state.messages[-1]["content"] = f"{last_assistant}\n\n{more_reply}".strip()
+            st.session_state.last_truncated = reason == "length"
+            st.rerun()
+
     prompt = st.chat_input(f"[{mode}] Ask anything...")
     if prompt:
         st.session_state.messages.append({"role": "user", "content": prompt})
@@ -163,7 +198,7 @@ with tab1:
             st.markdown(prompt)
         with st.chat_message("assistant"):
             with st.spinner("Generating..."):
-                reply = generate_reply(
+                reply, reason = generate_reply(
                     llm,
                     prompt,
                     mode,
@@ -172,7 +207,12 @@ with tab1:
                     temperature=temperature,
                 )
             st.markdown(reply)
+            if reason == "length":
+                st.caption("Output hit Max Tokens — use 'Continue Answer' above.")
         st.session_state.messages.append({"role": "assistant", "content": reply})
+        st.session_state.last_truncated = reason == "length"
+        if reason == "length":
+            st.rerun()
 
 with tab2:
     pdf_file = st.file_uploader("Upload PDF / Resume (.pdf)", type=["pdf"])
@@ -195,5 +235,7 @@ with tab2:
                     ctx = "\n---\n".join(top_chunks(full_text, question))
                     q = f"Answer strictly from context:\n{ctx}\n\nQuestion: {question}"
                 with st.spinner("Analyzing..."):
-                    ans = generate_reply(llm, q, "Knowledge Assistant", [], max_tokens=max_tokens, temperature=0.3)
+                    ans, reason = generate_reply(llm, q, "Knowledge Assistant", [], max_tokens=max_tokens, temperature=0.3)
                 st.markdown(ans)
+                if reason == "length":
+                    st.caption("Output hit Max Tokens — increase Max Tokens for a longer analysis.")
