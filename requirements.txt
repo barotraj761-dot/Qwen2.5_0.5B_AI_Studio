@@ -2,3 +2,4 @@ streamlit
 huggingface_hub
 pypdf
 llama-cpp-python
+requests
